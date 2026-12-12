@@ -17,6 +17,7 @@ require('jquery')(window);
 
 const sanitizeTestSuite = require('./test-suite');
 const bootstrapTestSuite = require('./bootstrap-test-suite');
+const batchTestSuite = require('./batch-test-suite');
 
 async function startQUnit() {
   const { default: tests } = await import('./fixtures/expect.mjs');
@@ -54,6 +55,9 @@ async function startQUnit() {
   };
 
   sanitizeTestSuite(DOMPurify, window, tests, xssTests);
+
+  QUnit.module('DOMPurify — bounded batch engine');
+  batchTestSuite(DOMPurify);
 
   if (process.env.DOMPURIFY_COV) {
     QUnit.done(() => {

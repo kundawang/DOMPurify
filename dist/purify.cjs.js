@@ -8,6 +8,38 @@ function _arrayLikeToArray(r, a) {
 	for (var e = 0, n = Array(a); e < a; e++) n[e] = r[e];
 	return n;
 }
+function asyncGeneratorStep(n, t, e, r, o, a, c) {
+	try {
+		var i = n[a](c), u = i.value;
+	} catch (n) {
+		e(n);
+		return;
+	}
+	i.done ? t(u) : Promise.resolve(u).then(r, o);
+}
+function _asyncToGenerator(n) {
+	return function() {
+		var t = this, e = arguments;
+		return new Promise(function(r, o) {
+			var a = n.apply(t, e);
+			function _next(n) {
+				asyncGeneratorStep(a, r, o, _next, _throw, "next", n);
+			}
+			function _throw(n) {
+				asyncGeneratorStep(a, r, o, _next, _throw, "throw", n);
+			}
+			_next(void 0);
+		});
+	};
+}
+function _defineProperty(e, r, t) {
+	return (r = _toPropertyKey(r)) in e ? Object.defineProperty(e, r, {
+		value: t,
+		enumerable: !0,
+		configurable: !0,
+		writable: !0
+	}) : e[r] = t, e;
+}
 function _iterableToArrayLimit(r, t) {
 	var e = null == r ? null : "undefined" != typeof Symbol && r[Symbol.iterator] || r["@@iterator"];
 	if (Array.isArray(r) && (null == e || e === ("undefined" != typeof Symbol && [][Symbol.iterator]) || e === []["@@iterator"])) return r;
@@ -33,9 +65,44 @@ function _iterableToArrayLimit(r, t) {
 function _nonIterableRest() {
 	throw new TypeError("Invalid attempt to destructure non-iterable instance.\nIn order to be iterable, non-array objects must have a [Symbol.iterator]() method.");
 }
+function ownKeys(e, r) {
+	var t = Object.keys(e);
+	if (Object.getOwnPropertySymbols) {
+		var o = Object.getOwnPropertySymbols(e);
+		r && (o = o.filter(function(r) {
+			return Object.getOwnPropertyDescriptor(e, r).enumerable;
+		})), t.push.apply(t, o);
+	}
+	return t;
+}
+function _objectSpread2(e) {
+	for (var r = 1; r < arguments.length; r++) {
+		var t = null != arguments[r] ? arguments[r] : {};
+		r % 2 ? ownKeys(Object(t), !0).forEach(function(r) {
+			_defineProperty(e, r, t[r]);
+		}) : Object.getOwnPropertyDescriptors ? Object.defineProperties(e, Object.getOwnPropertyDescriptors(t)) : ownKeys(Object(t)).forEach(function(r) {
+			Object.defineProperty(e, r, Object.getOwnPropertyDescriptor(t, r));
+		});
+	}
+	return e;
+}
 /*! regenerator-runtime -- Copyright (c) 2014-present, Facebook, Inc. -- license (MIT): https://github.com/babel/babel/blob/main/packages/babel-helpers/LICENSE */
 function _slicedToArray(r, e) {
 	return _iterableToArrayLimit(r, e) || _unsupportedIterableToArray(r, e) || _nonIterableRest();
+}
+function _toPrimitive(t, e) {
+	if ("object" != typeof t || !t) return t;
+	var r;
+	if ("undefined" != typeof Symbol && void 0 !== (r = t[Symbol.toPrimitive])) {
+		var i = r.call(t, e || "default");
+		if ("object" != typeof i) return i;
+		throw new TypeError("@@toPrimitive must return a primitive value.");
+	}
+	return ("string" === e ? String : Number)(t);
+}
+function _toPropertyKey(t) {
+	var i = _toPrimitive(t, "string");
+	return "symbol" == typeof i ? i : i + "";
 }
 function _unsupportedIterableToArray(r, a) {
 	if (r) {
@@ -90,6 +157,166 @@ AsyncGenerator.prototype["function" == typeof Symbol && Symbol.asyncIterator || 
 	return this._invoke("throw", e);
 }, AsyncGenerator.prototype.return = function(e) {
 	return this._invoke("return", e);
+};
+/**
+* A single unit of work for a batch. The engine only ever reads `input`;
+* it never mutates it, so a cancelled or superseded run can be resumed
+* safely against the same input array.
+*/
+/**
+* The sanitized outcome for one item. `output` is always produced by a fully
+* committed configuration generation - a half-finished generation is never
+* observable, so callers never see outputs from mixed generations.
+*/
+/**
+* Token used to cancel a running batch. Cancellation is cooperative and
+* checked at chunk boundaries, so an in-flight `sanitize()` call always runs
+* to completion: no item is ever left half-sanitized.
+*/
+/**
+* Options controlling a batch run. All are optional; defaults keep memory and
+* latency bounded.
+*/
+/**
+* Snapshot of a batch's progress. Captured only at chunk boundaries, so every
+* recorded result belongs to one fully committed generation: the cursor and
+* the outputs are always internally consistent and can be fed back into
+* {@link BatchSanitizer.run} to resume.
+*/
+/**
+* Yields to the event loop so microtasks, timers and - critically -
+* FinalizationRegistry cleanup callbacks can drain. Hosts such as jsdom keep
+* parsed documents reachable through WeakRefs whose clearing is driven by
+* those callbacks; without a macrotask boundary, forced GC alone cannot
+* reclaim them and live heap grows for the whole synchronous run.
+*
+* A macrotask (not a microtask) is required: FinalizationRegistry cleanup is
+* a macrotask-phase job, so queueMicrotask / Promise.resolve do not drain it.
+* Falls back to a microtask only where no macrotask scheduler exists, in
+* which case correctness is preserved but the memory-bound guarantee depends
+* on the host reclaiming weakly held objects on its own.
+*/
+function scheduleMacrotaskYield() {
+	return _scheduleMacrotaskYield.apply(this, arguments);
+}
+function _scheduleMacrotaskYield() {
+	_scheduleMacrotaskYield = _asyncToGenerator(function* () {
+		yield new Promise((resolve) => {
+			if (typeof setImmediate === "function") setImmediate(resolve);
+			else if (typeof setTimeout === "function") setTimeout(resolve, 0);
+			else queueMicrotask(resolve);
+		});
+	});
+	return _scheduleMacrotaskYield.apply(this, arguments);
+}
+const DEFAULT_CHUNK_SIZE = 500;
+function freezeConfig(config) {
+	const clone = config ? _objectSpread2({}, config) : {};
+	return Object.freeze(clone);
+}
+/**
+* Bounded, resumable, generation-safe batch sanitizer built on top of a
+* DOMPurify instance.
+*
+* Bounded: work is split into chunks that yield to the event loop. Combined
+* with DOMPurify's transient-document teardown, this keeps extra peak memory
+* flat regardless of batch size, and bounds cancellation latency to one
+* chunk.
+*
+* Resumable: every run returns a checkpoint at each chunk boundary. A
+* cancelled or interrupted run can be resumed by passing that checkpoint
+* back in; already-sanitized items are never redone.
+*
+* Generation-safe: updating the configuration starts a new generation. A run
+* only ever emits results from one generation. On a generation change the
+* engine finishes its current chunk under the old generation, then restarts
+* the batch under the new generation. Callers therefore observe either a
+* complete old generation or a complete new generation - never a mix.
+*/
+var BatchSanitizer = class {
+	constructor(purify) {
+		_defineProperty(this, "generation", 0);
+		_defineProperty(this, "activeConfig", Object.freeze({}));
+		this.purify = purify;
+	}
+	/**
+	* Current configuration generation. Monotonic; increments on each
+	* {@link updateConfig} call.
+	*/
+	get currentGeneration() {
+		return this.generation;
+	}
+	/**
+	* Publishes a new configuration, starting a fresh generation. Already
+	* running batches are not mutated mid-item: they complete their current
+	* chunk under the old generation, then restart under the new one.
+	*
+	* @param config the new configuration
+	* @returns the generation number assigned to this configuration
+	*/
+	updateConfig(config) {
+		this.generation += 1;
+		this.activeConfig = freezeConfig(config);
+		return this.generation;
+	}
+	/**
+	* Sanitizes a batch of items.
+	*
+	* @param items the items to sanitize
+	* @param options chunk size, cancellation token, per-result callback
+	* @param resume optional checkpoint to continue a previous run
+	* @returns the final checkpoint, covering the whole batch on normal
+	*   completion or the progress reached before cancellation
+	*/
+	run(items) {
+		var _arguments = arguments, _this = this;
+		return _asyncToGenerator(function* () {
+			let options = _arguments.length > 1 && _arguments[1] !== void 0 ? _arguments[1] : {};
+			let resume = _arguments.length > 2 ? _arguments[2] : void 0;
+			const chunkSize = options.chunkSize || DEFAULT_CHUNK_SIZE;
+			const signal = options.signal, onResult = options.onResult;
+			let runGeneration = _this.generation;
+			let runConfig = _this.activeConfig;
+			let resumable = Boolean(resume && resume.generation === runGeneration);
+			let cursor = resumable ? resume.cursor : 0;
+			let results = resumable ? [...resume.results] : [];
+			for (;;) {
+				while (cursor < items.length) {
+					if (signal && signal.aborted) return {
+						cursor,
+						generation: runGeneration,
+						results
+					};
+					const end = Math.min(cursor + chunkSize, items.length);
+					for (let i = cursor; i < end; i++) {
+						const output = _this.purify.sanitize(items[i].input, runConfig);
+						const result = {
+							index: i,
+							output,
+							generation: runGeneration
+						};
+						results.push(result);
+						if (onResult) onResult(result);
+					}
+					cursor = end;
+					if (cursor < items.length) yield scheduleMacrotaskYield();
+					if (_this.generation !== runGeneration) {
+						runGeneration = _this.generation;
+						runConfig = _this.activeConfig;
+						cursor = 0;
+						results = [];
+						resumable = false;
+						break;
+					}
+				}
+				if (cursor >= items.length) return {
+					cursor,
+					generation: runGeneration,
+					results
+				};
+			}
+		})();
+	}
 };
 const entries = Object.entries;
 const objectKeys = Object.keys;
@@ -1095,6 +1322,7 @@ function createDOMPurify() {
 	const DOMPurify = (root) => createDOMPurify(root);
 	DOMPurify.version = "3.5.1";
 	DOMPurify.removed = [];
+	DOMPurify.BatchSanitizer = BatchSanitizer;
 	if (!window || !window.document || window.document.nodeType !== NODE_TYPE.document || !window.Element) {
 		DOMPurify.isSupported = false;
 		return DOMPurify;
@@ -1907,6 +2135,42 @@ function createDOMPurify() {
 		return WHOLE_DOCUMENT ? doc.documentElement : body;
 	};
 	/**
+	* Releases the transient document backing a string or RETURN_DOM-less
+	* sanitization pass. Hosts such as jsdom register every element that carries
+	* an `id` (or a named `name`) as a *named property* of the shared window,
+	* keyed off the element's attachment to a document. The throwaway documents
+	* `_initDocument` creates are otherwise dropped without a matching detach,
+	* so the window keeps each parsed tree alive for the lifetime of the process
+	* - a linear, multi-hundred-MiB leak across a long batch of sanitize() calls.
+	*
+	* Detaching the document element after the result has been serialized fires
+	* the symmetric detach steps and unregisters those named properties, letting
+	* the whole document be collected. It must run only on documents DOMPurify
+	* itself created and is about to discard: never on an IN_PLACE caller tree or
+	* on a tree handed back through RETURN_DOM.
+	*
+	* Reads go through cached prototype getters so a clobbering child named
+	* `ownerDocument` / `documentElement` cannot redirect the teardown. A failure
+	* here must never change the already-computed sanitized result.
+	*
+	* @param body the walk root returned by _initDocument
+	*/
+	const _releaseTransientDocument = function _releaseTransientDocument(body) {
+		try {
+			const ownerDoc = getOwnerDocument ? getOwnerDocument(body) : body.ownerDocument;
+			const root = ownerDoc && ownerDoc.documentElement;
+			if (!root) return;
+			if (typeof root.replaceChildren === "function") root.replaceChildren();
+			else if (getParentNode(root)) {
+				let child = getChildNodes(root) && getChildNodes(root)[0];
+				while (child) {
+					removeChild.call(root, child);
+					child = getChildNodes(root) && getChildNodes(root)[0];
+				}
+			}
+		} catch (_) {}
+	};
+	/**
 	* Creates a NodeIterator over `root`. ownerDocument is read through the
 	* cached getter: a form child named "ownerDocument" shadows the direct
 	* read and would make createNodeIterator throw.
@@ -2489,6 +2753,7 @@ function createDOMPurify() {
 		let importedNode = null;
 		let currentNode = null;
 		let returnNode = null;
+		let ownsTransientDocument = false;
 		IS_EMPTY_INPUT = !dirty;
 		if (IS_EMPTY_INPUT) dirty = "<!-->";
 		if (typeof dirty !== "string" && !_isNode(dirty)) {
@@ -2525,6 +2790,7 @@ function createDOMPurify() {
 			IN_PLACE_RETURNS = mapCreate();
 		} else if (_isNode(dirty)) {
 			body = _initDocument("<!---->");
+			ownsTransientDocument = true;
 			const scratchDocument = body.ownerDocument;
 			importedNode = scratchDocument.importNode(dirty, true);
 			const isHtmlElement = importedNode.nodeType === NODE_TYPE.element && _readNamespaceURI(importedNode) === HTML_NAMESPACE;
@@ -2539,6 +2805,7 @@ function createDOMPurify() {
 		} else {
 			if (!RETURN_DOM && !SAFE_FOR_TEMPLATES && !WHOLE_DOCUMENT && dirty.indexOf("<") === -1) return _signOutput(dirty);
 			body = _initDocument(dirty);
+			ownsTransientDocument = true;
 			if (!body) return RETURN_DOM ? null : RETURN_TRUSTED_TYPE ? emptyHTML : "";
 		}
 		if (body && FORCE_BODY) _forceRemove(body.firstChild);
@@ -2577,6 +2844,7 @@ function createDOMPurify() {
 		if (SAFE_FOR_TEMPLATES) _scrubOwnCharacterData(body);
 		let serializedHTML = WHOLE_DOCUMENT ? body.outerHTML : body.innerHTML;
 		if (WHOLE_DOCUMENT && ALLOWED_TAGS["!doctype"] && body.ownerDocument && body.ownerDocument.doctype && body.ownerDocument.doctype.name && regExpTest(DOCTYPE_NAME, body.ownerDocument.doctype.name)) serializedHTML = "<!DOCTYPE " + body.ownerDocument.doctype.name + ">\n" + serializedHTML;
+		if (ownsTransientDocument) _releaseTransientDocument(body);
 		return _signOutput(serializedHTML);
 	};
 	DOMPurify.sanitize = function(dirty) {

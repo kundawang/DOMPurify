@@ -3,12 +3,19 @@ import type {
   TrustedTypesWindow,
 } from 'trusted-types/lib/index.js';
 import type { Config } from './config';
+import type { BatchSanitizer } from './batch';
 
 export interface DOMPurify {
   /**
    * Creates a DOMPurify instance using the given window-like object. Defaults to `window`.
    */
   (root?: WindowLike): DOMPurify;
+
+  /**
+   * Bounded, resumable, generation-safe batch sanitizer. Construct one with
+   * this DOMPurify instance: `new DOMPurify.BatchSanitizer(DOMPurify)`.
+   */
+  BatchSanitizer: typeof BatchSanitizer;
 
   /**
    * Version label, exposed for easier checks

@@ -210,11 +210,143 @@ interface UseProfilesConfig {
    */
   html?: boolean | undefined;
 }
+/**
+ * A single unit of work for a batch. The engine only ever reads `input`;
+ * it never mutates it, so a cancelled or superseded run can be resumed
+ * safely against the same input array.
+ */
+interface BatchItem {
+  /** The dirty markup to sanitize. */
+  input: string;
+}
+/**
+ * The sanitized outcome for one item. `output` is always produced by a fully
+ * committed configuration generation - a half-finished generation is never
+ * observable, so callers never see outputs from mixed generations.
+ */
+interface BatchResult {
+  /** Index of the item within the input batch. */
+  index: number;
+  /** Sanitized markup. */
+  output: string;
+  /** The configuration generation that produced this output. */
+  generation: number;
+}
+/**
+ * Token used to cancel a running batch. Cancellation is cooperative and
+ * checked at chunk boundaries, so an in-flight `sanitize()` call always runs
+ * to completion: no item is ever left half-sanitized.
+ */
+interface AbortToken {
+  /** Whether cancellation has been requested. */
+  readonly aborted: boolean;
+}
+/**
+ * Options controlling a batch run. All are optional; defaults keep memory and
+ * latency bounded.
+ */
+interface BatchOptions {
+  /**
+   * Number of items sanitized between event-loop yields. A smaller chunk
+   * lowers peak memory and cancellation latency; a larger chunk improves
+   * throughput. The boundary is where the engine yields, checks for
+   * cancellation and a newer generation, and allows host finalization work
+   * (e.g. jsdom WeakRef cleanup) to drain.
+   *
+   * @default 500
+   */
+  chunkSize?: number;
+  /**
+   * The configuration for this run. Resolved once when the run starts and
+   * frozen for its whole lifetime; changing the caller's object afterwards
+   * cannot affect an in-flight generation.
+   */
+  config?: Config;
+  /**
+   * Cancellation token. When it becomes aborted the run stops at the next
+   * chunk boundary, leaving a resumable cursor behind.
+   */
+  signal?: AbortToken;
+  /**
+   * Optional per-item hook invoked with each finished result. Runs inside the
+   * same generation that produced the result, so it always observes a
+   * consistent config.
+   */
+  onResult?: (result: BatchResult) => void;
+}
+/**
+ * Snapshot of a batch's progress. Captured only at chunk boundaries, so every
+ * recorded result belongs to one fully committed generation: the cursor and
+ * the outputs are always internally consistent and can be fed back into
+ * {@link BatchSanitizer.run} to resume.
+ */
+interface BatchCheckpoint {
+  /** Next item index to process. */
+  cursor: number;
+  /** The generation whose results are recorded here. */
+  generation: number;
+  /** Results accumulated so far, in input order. */
+  results: BatchResult[];
+}
+/**
+ * Bounded, resumable, generation-safe batch sanitizer built on top of a
+ * DOMPurify instance.
+ *
+ * Bounded: work is split into chunks that yield to the event loop. Combined
+ * with DOMPurify's transient-document teardown, this keeps extra peak memory
+ * flat regardless of batch size, and bounds cancellation latency to one
+ * chunk.
+ *
+ * Resumable: every run returns a checkpoint at each chunk boundary. A
+ * cancelled or interrupted run can be resumed by passing that checkpoint
+ * back in; already-sanitized items are never redone.
+ *
+ * Generation-safe: updating the configuration starts a new generation. A run
+ * only ever emits results from one generation. On a generation change the
+ * engine finishes its current chunk under the old generation, then restarts
+ * the batch under the new generation. Callers therefore observe either a
+ * complete old generation or a complete new generation - never a mix.
+ */
+declare class BatchSanitizer {
+  private readonly purify;
+  private generation;
+  private activeConfig;
+  constructor(purify: DOMPurify);
+  /**
+   * Current configuration generation. Monotonic; increments on each
+   * {@link updateConfig} call.
+   */
+  get currentGeneration(): number;
+  /**
+   * Publishes a new configuration, starting a fresh generation. Already
+   * running batches are not mutated mid-item: they complete their current
+   * chunk under the old generation, then restart under the new one.
+   *
+   * @param config the new configuration
+   * @returns the generation number assigned to this configuration
+   */
+  updateConfig(config?: Config): number;
+  /**
+   * Sanitizes a batch of items.
+   *
+   * @param items the items to sanitize
+   * @param options chunk size, cancellation token, per-result callback
+   * @param resume optional checkpoint to continue a previous run
+   * @returns the final checkpoint, covering the whole batch on normal
+   *   completion or the progress reached before cancellation
+   */
+  run(items: readonly BatchItem[], options?: BatchOptions, resume?: BatchCheckpoint): Promise<BatchCheckpoint>;
+}
 interface DOMPurify {
   /**
    * Creates a DOMPurify instance using the given window-like object. Defaults to `window`.
    */
   (root?: WindowLike): DOMPurify;
+  /**
+   * Bounded, resumable, generation-safe batch sanitizer. Construct one with
+   * this DOMPurify instance: `new DOMPurify.BatchSanitizer(DOMPurify)`.
+   */
+  BatchSanitizer: typeof BatchSanitizer;
   /**
    * Version label, exposed for easier checks
    * if DOMPurify is up to date or not

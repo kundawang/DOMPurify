@@ -1,5 +1,6 @@
 import type { Config, UseProfilesConfig } from './config';
 import type { DOMPurify, HooksMap, HookFunction, WindowLike } from './types';
+import { BatchSanitizer } from './batch.js';
 import * as TAGS from './tags.js';
 import * as ATTRS from './attrs.js';
 import * as EXPRESSIONS from './regexp.js';
@@ -235,6 +236,11 @@ function createDOMPurify(window: WindowLike = getGlobal()): DOMPurify {
   DOMPurify.version = VERSION;
 
   DOMPurify.removed = [];
+
+  /* Bounded, resumable, generation-safe batch sanitizer. Attached before the
+     support guard so even an unsupported-host instance carries it:
+     `const purify = createDOMPurify(window); new purify.BatchSanitizer(purify)`. */
+  DOMPurify.BatchSanitizer = BatchSanitizer;
 
   if (
     !window ||
@@ -1795,6 +1801,55 @@ function createDOMPurify(window: WindowLike = getGlobal()): DOMPurify {
   };
 
   /**
+   * Releases the transient document backing a string or RETURN_DOM-less
+   * sanitization pass. Hosts such as jsdom register every element that carries
+   * an `id` (or a named `name`) as a *named property* of the shared window,
+   * keyed off the element's attachment to a document. The throwaway documents
+   * `_initDocument` creates are otherwise dropped without a matching detach,
+   * so the window keeps each parsed tree alive for the lifetime of the process
+   * - a linear, multi-hundred-MiB leak across a long batch of sanitize() calls.
+   *
+   * Detaching the document element after the result has been serialized fires
+   * the symmetric detach steps and unregisters those named properties, letting
+   * the whole document be collected. It must run only on documents DOMPurify
+   * itself created and is about to discard: never on an IN_PLACE caller tree or
+   * on a tree handed back through RETURN_DOM.
+   *
+   * Reads go through cached prototype getters so a clobbering child named
+   * `ownerDocument` / `documentElement` cannot redirect the teardown. A failure
+   * here must never change the already-computed sanitized result.
+   *
+   * @param body the walk root returned by _initDocument
+   */
+  const _releaseTransientDocument = function (body: Node): void {
+    try {
+      const ownerDoc = getOwnerDocument
+        ? getOwnerDocument(body)
+        : (body as any).ownerDocument;
+      const root = ownerDoc && ownerDoc.documentElement;
+      if (!root) {
+        return;
+      }
+
+      /* Replace the whole document element, not just the body: named elements
+         can also live in <head> (e.g. <meta id>), and a body-only teardown was
+         measured to still retain them. Fall back to removeChild() for hosts
+         without replaceChildren (older Safari). */
+      if (typeof root.replaceChildren === 'function') {
+        root.replaceChildren();
+      } else if (getParentNode(root)) {
+        let child = getChildNodes(root) && getChildNodes(root)[0];
+        while (child) {
+          removeChild.call(root, child);
+          child = getChildNodes(root) && getChildNodes(root)[0];
+        }
+      }
+    } catch (_) {
+      /* Teardown is best-effort and cannot alter the serialized output. */
+    }
+  };
+
+  /**
    * Creates a NodeIterator over `root`. ownerDocument is read through the
    * cached getter: a form child named "ownerDocument" shadows the direct
    * read and would make createNodeIterator throw.
@@ -2935,6 +2990,10 @@ function createDOMPurify(window: WindowLike = getGlobal()): DOMPurify {
     let importedNode = null;
     let currentNode = null;
     let returnNode = null;
+    /* Whether `body` belongs to a throwaway document DOMPurify created for
+       this pass. Only such documents may be torn down by
+       _releaseTransientDocument; an IN_PLACE caller tree must never be. */
+    let ownsTransientDocument = false;
     /* Make sure we have a string to sanitize.
       DO NOT return early, as this will return the wrong type if
       the user has requested a DOM object rather than a string */
@@ -3013,6 +3072,7 @@ function createDOMPurify(window: WindowLike = getGlobal()): DOMPurify {
       /* If dirty is a DOM element, append to an empty document to avoid
          elements being stripped by the parser */
       body = _initDocument('<!---->');
+      ownsTransientDocument = true;
       const scratchDocument = body.ownerDocument;
       importedNode = scratchDocument.importNode(dirty, true);
       /* An HTML body or html node takes the place of the scratch document's
@@ -3061,6 +3121,7 @@ function createDOMPurify(window: WindowLike = getGlobal()): DOMPurify {
 
       /* Initialize the document to work on */
       body = _initDocument(dirty);
+      ownsTransientDocument = true;
 
       /* Check we have a DOM node from the data */
       if (!body) {
@@ -3175,6 +3236,16 @@ function createDOMPurify(window: WindowLike = getGlobal()): DOMPurify {
     ) {
       serializedHTML =
         '<!DOCTYPE ' + body.ownerDocument.doctype.name + '>\n' + serializedHTML;
+    }
+
+    /* The sanitized markup is fully captured in `serializedHTML`, so the
+       transient parse document can be detached. This unregisters named
+       properties the host attached to its window and prevents the parsed
+       tree from leaking for the process lifetime. Safe here because this is
+       a string return: RETURN_DOM hands the tree back instead, and IN_PLACE
+       returns the caller's own tree. */
+    if (ownsTransientDocument) {
+      _releaseTransientDocument(body);
     }
 
     return _signOutput(serializedHTML);
